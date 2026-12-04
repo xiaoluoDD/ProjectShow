@@ -6,7 +6,8 @@
   const btnAddSubtask = document.getElementById('btnAddSubtask');
   const subtaskModal = document.getElementById('subtaskModal');
   const subtaskContent = document.getElementById('subtaskContent');
-  const subtaskOwnerLabel = document.getElementById('subtaskOwnerLabel');
+  const subtaskOwnerDept = document.getElementById('subtaskOwnerDept');
+  const subtaskOwner = document.getElementById('subtaskOwner');
   const subtaskMemberDept = document.getElementById('subtaskMemberDept');
   const subtaskMemberList = document.getElementById('subtaskMemberList');
   const subtaskSelectedCount = document.getElementById('subtaskSelectedCount');
@@ -22,6 +23,7 @@
   const btnSubtaskSave = document.getElementById('btnSubtaskSave');
 
   const projectId = queryParam('project_id');
+  const OWNER_NAME_ONLY_VALUE = '__name_only__';
 
   if (!subtaskModal) {
     console.error('[subtask-form] 缺少 #subtaskModal');
@@ -34,6 +36,8 @@
   let currentProject = null;
   /** @type {Record<string, string>} */
   let selectedMembers = {};
+  let selectedOwnerUserid = '';
+  let selectedOwnerName = '';
   let saving = false;
   let loadingMeta = false;
   /** @type {object|null} */
@@ -72,14 +76,104 @@
     return false;
   }
 
-  function formatOwnerLabel(project) {
-    if (!project) return '（项目未设置负责人）';
-    const mgrId = (project.manager_userid || '').trim();
-    const mgrName = (project.manager_name || '').trim();
-    if (!mgrId && !mgrName) return '（项目未设置负责人）';
-    if (!mgrName) return mgrId;
-    if (!mgrId) return mgrName;
-    return `${mgrName}（${mgrId}）`;
+  function userByUserid(userid) {
+    const id = String(userid || '').trim();
+    if (!id) return null;
+    return allUsers.find((x) => String(x.userid || '').trim() === id) || null;
+  }
+
+  function setSelectedOwner(userid, name) {
+    selectedOwnerUserid = String(userid || '').trim();
+    selectedOwnerName = String(name || '').trim();
+    const user = userByUserid(selectedOwnerUserid);
+    if (user && !selectedOwnerName) {
+      selectedOwnerName = String(user.name || '').trim();
+    }
+  }
+
+  function syncSelectedOwnerFromSelect() {
+    if (!subtaskOwner) return;
+    const opt = subtaskOwner.selectedOptions && subtaskOwner.selectedOptions[0];
+    if (!opt || !opt.value) {
+      selectedOwnerUserid = '';
+      selectedOwnerName = '';
+      return;
+    }
+    if (opt.value === OWNER_NAME_ONLY_VALUE) {
+      selectedOwnerUserid = '';
+      selectedOwnerName = String(opt.dataset.name || '').trim();
+      return;
+    }
+    selectedOwnerUserid = String(opt.value || '').trim();
+    selectedOwnerName = String(opt.dataset.name || '').trim();
+    if (!selectedOwnerName) {
+      const user = userByUserid(selectedOwnerUserid);
+      if (user) selectedOwnerName = String(user.name || '').trim();
+    }
+  }
+
+  function addOwnerOption(value, name, label) {
+    const opt = document.createElement('option');
+    opt.value = value;
+    opt.textContent = label;
+    opt.dataset.name = String(name || '').trim();
+    subtaskOwner.appendChild(opt);
+  }
+
+  function refreshOwnerCombo(keepUserid, keepName) {
+    if (!subtaskOwner || !subtaskOwnerDept) return;
+    const prevUserid =
+      keepUserid != null ? String(keepUserid).trim() : selectedOwnerUserid;
+    const prevName = keepName != null ? String(keepName).trim() : selectedOwnerName;
+    const deptRaw = subtaskOwnerDept.value;
+    let hasPrev = false;
+
+    subtaskOwner.innerHTML = '';
+    addOwnerOption('', '', '（未指定）');
+
+    if (deptRaw !== DEPT_PLACEHOLDER && deptRaw !== '') {
+      const deptId = Number(deptRaw);
+      allUsers.forEach((u) => {
+        if (!userInDept(u, deptId)) return;
+        const userid = String(u.userid || '').trim();
+        if (!userid) return;
+        addOwnerOption(userid, u.name || '', userLabel(u));
+        if (userid === prevUserid) hasPrev = true;
+      });
+    }
+
+    if (prevUserid && !hasPrev) {
+      const known = userByUserid(prevUserid);
+      // 未选部门时保留当前负责人；成员名单加载失败时也保留，避免保存时误清空。
+      if (deptRaw === DEPT_PLACEHOLDER || deptRaw === '' || !known) {
+        const name = prevName || (known ? String(known.name || '').trim() : '');
+        addOwnerOption(
+          prevUserid,
+          name,
+          name && name !== prevUserid ? `${name} (${prevUserid})` : prevUserid
+        );
+        hasPrev = true;
+      }
+    } else if (!prevUserid && prevName) {
+      // 历史数据只有姓名、没有企微 userid 时，用哨兵值保留姓名。
+      addOwnerOption(
+        OWNER_NAME_ONLY_VALUE,
+        prevName,
+        `${prevName}（未匹配企微账号）`
+      );
+      hasPrev = true;
+    }
+
+    if (prevUserid && hasPrev) {
+      subtaskOwner.value = prevUserid;
+    } else if (!prevUserid && prevName && hasPrev) {
+      subtaskOwner.value = OWNER_NAME_ONLY_VALUE;
+    } else {
+      subtaskOwner.value = '';
+    }
+    subtaskOwner.disabled =
+      (deptRaw === DEPT_PLACEHOLDER || deptRaw === '') && !hasPrev;
+    syncSelectedOwnerFromSelect();
   }
 
   function userLabel(user) {
@@ -210,6 +304,8 @@
     const firstSelected = Object.keys(selectedMembers)[0];
     if (firstSelected) {
       deptId = departmentIdForUser(firstSelected);
+    } else if (selectedOwnerUserid) {
+      deptId = departmentIdForUser(selectedOwnerUserid);
     } else if (currentProject && currentProject.manager_userid) {
       deptId = departmentIdForUser(String(currentProject.manager_userid).trim());
     }
@@ -232,11 +328,21 @@
     subtaskActualEnd.value = '';
     subtaskRemark.value = '';
     selectedMembers = {};
-    subtaskOwnerLabel.textContent = formatOwnerLabel(currentProject);
+    setSelectedOwner(
+      currentProject && currentProject.manager_userid,
+      currentProject && currentProject.manager_name
+    );
     updateSelectedSummary();
   }
 
   function applyMetaToForm() {
+    if (subtaskOwnerDept && subtaskOwner) {
+      fillDepartmentSelect(subtaskOwnerDept);
+      const ownerDept = departmentIdForUser(selectedOwnerUserid);
+      subtaskOwnerDept.value =
+        ownerDept != null ? String(ownerDept) : DEPT_PLACEHOLDER;
+      refreshOwnerCombo();
+    }
     fillDepartmentSelect(subtaskMemberDept);
     subtaskMemberDept.value = DEPT_PLACEHOLDER;
     refreshMemberList();
@@ -244,6 +350,14 @@
   }
 
   function setMetaLoading() {
+    if (subtaskOwnerDept) {
+      subtaskOwnerDept.innerHTML = '<option value="">加载中…</option>';
+      subtaskOwnerDept.disabled = true;
+    }
+    if (subtaskOwner) {
+      subtaskOwner.innerHTML = '<option value="">（加载中…）</option>';
+      subtaskOwner.disabled = true;
+    }
     subtaskMemberDept.innerHTML = '<option value="">加载中…</option>';
     subtaskMemberDept.disabled = true;
     subtaskMemberList.innerHTML =
@@ -251,6 +365,8 @@
   }
 
   function setMetaReady() {
+    if (subtaskOwnerDept) subtaskOwnerDept.disabled = false;
+    if (subtaskOwner) subtaskOwner.disabled = false;
     subtaskMemberDept.disabled = false;
   }
 
@@ -357,7 +473,16 @@
       if (!userid) return;
       selectedMembers[userid] = (m.name || '').trim();
     });
-    subtaskOwnerLabel.textContent = formatOwnerLabel(currentProject);
+    const ownerUserid = String(st.owner_userid || '').trim();
+    const ownerName = String(st.owner_name || '').trim();
+    if (ownerUserid || ownerName) {
+      setSelectedOwner(ownerUserid, ownerName);
+    } else {
+      setSelectedOwner(
+        currentProject && currentProject.manager_userid,
+        currentProject && currentProject.manager_name
+      );
+    }
     updateSelectedSummary();
   }
 
@@ -390,10 +515,7 @@
       }
       setMetaReady();
       fillFormFromSubtask(st);
-      fillDepartmentSelect(subtaskMemberDept);
-      subtaskMemberDept.value = DEPT_PLACEHOLDER;
-      refreshMemberList();
-      preselectMemberDepartment();
+      applyMetaToForm();
       clearError();
     } catch (err) {
       allDepartments = [];
@@ -408,7 +530,7 @@
   }
 
   function buildPayload() {
-    const project = currentProject || {};
+    syncSelectedOwnerFromSelect();
     const members = Object.keys(selectedMembers).map((userid) => ({
       userid,
       name: selectedMembers[userid] || '',
@@ -416,8 +538,8 @@
     const payload = {
       project_id: Number(projectId),
       content: (subtaskContent.value || '').trim(),
-      owner_userid: (project.manager_userid || '').trim(),
-      owner_name: (project.manager_name || '').trim(),
+      owner_userid: selectedOwnerUserid,
+      owner_name: selectedOwnerName,
       status: (subtaskStatus.value || '').trim(),
       planned_start_date: (subtaskPlannedStart.value || '').trim(),
       actual_start_date: (subtaskActualStart.value || '').trim(),
@@ -473,6 +595,12 @@
   subtaskModal.addEventListener('click', (e) => {
     if (e.target === subtaskModal) closeModal();
   });
+  if (subtaskOwnerDept) {
+    subtaskOwnerDept.addEventListener('change', () => refreshOwnerCombo());
+  }
+  if (subtaskOwner) {
+    subtaskOwner.addEventListener('change', syncSelectedOwnerFromSelect);
+  }
   subtaskMemberDept.addEventListener('change', refreshMemberList);
 
   window.SubtaskFormApp = {
